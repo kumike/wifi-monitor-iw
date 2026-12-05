@@ -138,6 +138,7 @@ TMPD=$(mktemp -d)
 WORKER_PID=""
 MSG=""; MSG_UNTIL=0; REGDOM=""; REG_T=-99
 CUR_F24=""; CUR_F5=""; CUR_F6=""; CUR_NOIR5=0; CUR_BANDS=""; SCAN_FREQS=""
+SCROLL=0; SCROLL_PAGE=10
 
 stop_worker() {
     [[ -n $WORKER_PID ]] && kill "$WORKER_PID" 2>/dev/null
@@ -156,6 +157,7 @@ trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
 tput smcup 2>/dev/null
 printf '\e[2J\e[?25l'
+stty -echo 2>/dev/null
 
 get_size() {
     local s
@@ -276,7 +278,9 @@ set_country() {
     local cc=""
     if (( ! IS_ROOT )); then msg "Смена страны требует root (запусти через sudo)"; return; fi
     printf '\e[%d;1H\e[K\e[?25h%s' "$ROWS" " Код страны, 2 буквы (например DE; Enter — отмена): "
+    stty echo 2>/dev/null
     read -r -n2 -t 30 cc
+    stty -echo 2>/dev/null
     printf '\e[?25l'
     PREV_SIZE=""
     if [[ ! $cc =~ ^[A-Za-z]{2}$ ]]; then msg "Страна не изменена"; return; fi
@@ -541,6 +545,12 @@ draw() {
     local gone=0 d=$data
     [[ -d $SYSNET/$IFACE ]] || { gone=1; d=""; }
 
+    local nlc="" nn=0
+    if [[ -n $d ]]; then nlc=${d//[^$'\n']/}; nn=$(( ${#nlc} + 1 )); fi
+    (( SCROLL > nn - avail )) && SCROLL=$(( nn - avail ))
+    (( SCROLL < 0 )) && SCROLL=0
+    SCROLL_PAGE=$avail
+
     # Разбор данных
     local use ssid bssid chan freq dbm sec band secc pct mark ssidc line
     local total=0 shown=0 cur="" rows=""
@@ -573,7 +583,7 @@ draw() {
             mark=" "; ssidc="${WH}$(pad "$ssid" "$sw")${C0}"
         fi
 
-        if (( shown < avail )); then
+        if (( total > SCROLL && shown < avail )); then
             cells=("$mark" "$ssidc")
             (( show_bssid )) && cells+=("${GY}$(pad "$bssid" 17)${C0}")
             cells+=("${MG}$(printf '%3s' "$chan")${C0}")
@@ -628,6 +638,7 @@ draw() {
     [[ -e $TMPD/scanning ]] && st+=" ⟳ скан…"
     st+=" │ $(band_label) │ рег:${REGDOM:-?} │ Сетей: ${total}"
     (( total > shown )) && st+=" (показано ${shown})"
+    (( total > shown )) && st+=" ↑↓ $(( SCROLL + 1 ))–$(( SCROLL + shown ))"
     st+=" │ Подключено: ${cur:-—} │ $(date +%H:%M:%S)"
     out+="${CY}${st:0:COLS-1}${C0}${nl}"
     if (( SECONDS < MSG_UNTIL )); then
@@ -668,6 +679,15 @@ while true; do
             [aAфФ]|$'\t')   switch_adapter ;;
             [bBиИ])         cycle_band ;;
             [cCсС])         set_country ;;
+            $'\e')          k2=""; read -rsn2 -t 0.05 k2
+                            case $k2 in
+                                '[A'|'OA') (( SCROLL > 0 )) && (( SCROLL-- )) ;;
+                                '[B'|'OB') (( SCROLL++ )) ;;
+                                '[5')      read -rsn1 -t 0.05 _; SCROLL=$(( SCROLL - SCROLL_PAGE )); (( SCROLL < 0 )) && SCROLL=0 ;;
+                                '[6')      read -rsn1 -t 0.05 _; SCROLL=$(( SCROLL + SCROLL_PAGE )) ;;
+                                '[1'|'[H'|'OH') [[ $k2 == '[1' ]] && read -rsn1 -t 0.05 _; SCROLL=0 ;;
+                                '[4'|'[F'|'OF') [[ $k2 == '[4' ]] && read -rsn1 -t 0.05 _; SCROLL=999999 ;;
+                            esac ;;
         esac
     elif (( rc <= 128 )); then
         break    # stdin закрыт — не крутимся впустую
